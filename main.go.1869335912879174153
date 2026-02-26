@@ -1,0 +1,402 @@
+package main
+
+import (
+	"fmt"
+	"image"
+	"image/jpeg"
+	"log"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	_ "image/gif"
+	_ "image/png"
+
+	"fyne.io/fyne/v2/canvas"
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/app"
+	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/data/binding"
+	"fyne.io/fyne/v2/dialog"
+	"fyne.io/fyne/v2/theme"
+	"fyne.io/fyne/v2/widget"
+	"github.com/gen2brain/avif"
+	"golang.org/x/image/bmp"
+	"golang.org/x/image/tiff"
+	"golang.org/x/image/webp"
+)
+
+var supportedExt = map[string]struct{}{
+	".jpg":  {},
+	".jpeg": {},
+	".png":  {},
+	".gif":  {},
+	".bmp":  {},
+	".tif":  {},
+	".tiff": {},
+	".webp": {},
+	".avif": {},
+}
+
+type convertStats struct {
+	Total        int
+	Success      int
+	Failed       int
+	Skipped      int
+	Deleted      int
+	DeleteFailed int
+}
+
+type convertResult struct {
+	status string
+	dst    string
+	err    error
+}
+
+type uiLogger struct {
+	mu    sync.Mutex
+	lines []string
+	max   int
+	text  binding.String
+}
+
+func newUILogger(text binding.String, max int) *uiLogger {
+	return &uiLogger{
+		lines: make([]string, 0, max),
+		max:   max,
+		text:  text,
+	}
+}
+
+func (l *uiLogger) add(msg string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	line := fmt.Sprintf("[%s] %s", time.Now().Format("15:04:05"), msg)
+	l.lines = append([]string{line}, l.lines...)
+	if len(l.lines) > l.max {
+		l.lines = l.lines[:l.max]
+	}
+	_ = l.text.Set(strings.Join(l.lines, "\n"))
+}
+
+func (l *uiLogger) clear() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.lines = l.lines[:0]
+	_ = l.text.Set("")
+}
+
+func main() {
+	a := app.NewWithID("pic.conv")
+	a.Settings().SetTheme(theme.DarkTheme())
+
+	w := a.NewWindow("Pic Conv - 图片转 JPG")
+	w.Resize(fyne.NewSize(980, 700))
+
+	pathBind := binding.NewString()
+	_ = pathBind.Set("尚未选择目录")
+
+	statusBind := binding.NewString()
+	_ = statusBind.Set("待开始")
+
+	statsBind := binding.NewString()
+	_ = statsBind.Set("总计 0 | 成功 0 | 跳过 0 | 失败 0 | 删除 0")
+
+	logBind := binding.NewString()
+	_ = logBind.Set("")
+	logger := newUILogger(logBind, 400)
+
+	progressBind := binding.NewFloat()
+	_ = progressBind.Set(0)
+
+	pathLabel := widget.NewLabelWithData(pathBind)
+	pathLabel.Wrapping = fyne.TextWrapBreak
+
+	statusLabel := widget.NewLabelWithData(statusBind)
+	statsLabel := widget.NewLabelWithData(statsBind)
+	progressBar := widget.NewProgressBarWithData(progressBind)
+	progressBar.TextFormatter = func() string {
+		v, err := progressBind.Get()
+		if err != nil {
+			return ""
+		}
+		return fmt.Sprintf("%.1f%%", v*100)
+	}
+
+	deleteOriginalCheck := widget.NewCheck("转换成功后删除原图（谨慎）", nil)
+	deleteOriginalCheck.SetChecked(true)
+
+	logArea := widget.NewMultiLineEntry()
+	logArea.Bind(logBind)
+	logArea.SetMinRowsVisible(18)
+	logArea.Disable()
+
+	var running atomic.Bool
+
+	var startButton *widget.Button
+	startButton = widget.NewButtonWithIcon("一键转换", theme.ConfirmIcon(), func() {
+		if running.Load() {
+			logger.add("任务仍在执行，请等待完成。")
+			return
+		}
+
+		folderDialog := dialog.NewFolderOpen(func(uri fyne.ListableURI, err error) {
+			if err != nil {
+				logger.add("选择目录失败: " + err.Error())
+				return
+			}
+			if uri == nil {
+				logger.add("已取消选择目录。")
+				return
+			}
+
+			root := uri.Path()
+			_ = pathBind.Set(root)
+			if !running.CompareAndSwap(false, true) {
+				logger.add("已有任务在执行。")
+				return
+			}
+			deleteOriginal := deleteOriginalCheck.Checked
+
+			startButton.Disable()
+			deleteOriginalCheck.Disable()
+			_ = statusBind.Set("扫描目录并开始转换...")
+			_ = progressBind.Set(0)
+			_ = statsBind.Set("总计 0 | 成功 0 | 跳过 0 | 失败 0 | 删除 0")
+			logger.add("开始转换: " + root)
+
+			go func() {
+				defer running.Store(false)
+				defer startButton.Enable()
+				defer deleteOriginalCheck.Enable()
+
+				stats, err := convertAll(root, deleteOriginal, logger.add, func(done, total int) {
+					if total == 0 {
+						_ = progressBind.Set(0)
+						return
+					}
+					_ = progressBind.Set(float64(done) / float64(total))
+					_ = statusBind.Set(fmt.Sprintf("处理中... %d/%d", done, total))
+				})
+				if err != nil {
+					_ = statusBind.Set("执行失败")
+					logger.add("转换失败: " + err.Error())
+					return
+				}
+
+				_ = statusBind.Set("执行完成")
+				_ = statsBind.Set(fmt.Sprintf(
+					"总计 %d | 成功 %d | 跳过 %d | 失败 %d | 删除 %d | 删除失败 %d",
+					stats.Total, stats.Success, stats.Skipped, stats.Failed, stats.Deleted, stats.DeleteFailed,
+				))
+				logger.add(fmt.Sprintf(
+					"转换完成: 总计 %d, 成功 %d, 跳过 %d, 失败 %d, 删除 %d, 删除失败 %d",
+					stats.Total, stats.Success, stats.Skipped, stats.Failed, stats.Deleted, stats.DeleteFailed,
+				))
+			}()
+		}, w)
+
+		folderDialog.Show()
+	})
+
+	clearLogButton := widget.NewButtonWithIcon("清空日志", theme.ContentClearIcon(), func() {
+		logger.clear()
+	})
+
+	title := canvas.NewText("Pic Conv", theme.ForegroundColor())
+	title.TextSize = 32
+	title.TextStyle = fyne.TextStyle{Bold: true}
+	subtitle := widget.NewLabel("高质量 JPG 批量转换工具")
+	subtitle.TextStyle = fyne.TextStyle{Italic: true}
+	header := container.NewVBox(title, subtitle, widget.NewSeparator())
+
+	controlCard := widget.NewCard("控制面板", "选择目录后开始转换", container.NewVBox(
+		widget.NewLabel("当前目录:"),
+		pathLabel,
+		deleteOriginalCheck,
+		container.NewGridWithColumns(2, startButton, clearLogButton),
+	))
+
+	statusCard := widget.NewCard("运行状态", "", container.NewVBox(
+		statusLabel,
+		statsLabel,
+		progressBar,
+	))
+
+	logCard := widget.NewCard("处理日志", "最新消息会显示在最上方", logArea)
+
+	top := container.NewGridWithColumns(2, controlCard, statusCard)
+	body := container.NewVBox(top, logCard)
+
+	content := container.NewBorder(header, nil, nil, nil, container.NewPadded(body))
+	w.SetContent(content)
+	w.ShowAndRun()
+}
+
+func convertAll(root string, deleteOriginal bool, logger func(string), progress func(done, total int)) (convertStats, error) {
+	files, err := collectImages(root)
+	if err != nil {
+		return convertStats{}, err
+	}
+
+	total := len(files)
+	stats := convertStats{Total: total}
+	if total == 0 {
+		progress(0, 0)
+		logger("未找到可处理图片。")
+		return stats, nil
+	}
+
+	progress(0, total)
+
+	workerCount := runtime.NumCPU()
+	if workerCount < 2 {
+		workerCount = 2
+	}
+
+	jobs := make(chan string)
+	var wg sync.WaitGroup
+	var done atomic.Int64
+	var statMu sync.Mutex
+
+	for i := 0; i < workerCount; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for src := range jobs {
+				result := convertOne(src, deleteOriginal)
+				statMu.Lock()
+				switch result.status {
+				case "ok":
+					stats.Success++
+				case "ok_deleted":
+					stats.Success++
+					stats.Deleted++
+				case "ok_delete_failed":
+					stats.Success++
+					stats.DeleteFailed++
+				case "skip":
+					stats.Skipped++
+				default:
+					stats.Failed++
+				}
+				statMu.Unlock()
+
+				switch result.status {
+				case "err":
+					logger(fmt.Sprintf("失败: %s (%s)", src, result.err))
+				case "ok":
+					logger(fmt.Sprintf("已转换: %s -> %s", src, result.dst))
+				case "ok_deleted":
+					logger(fmt.Sprintf("已转换并删除原图: %s -> %s", src, result.dst))
+				case "ok_delete_failed":
+					logger(fmt.Sprintf("转换成功但删除原图失败: %s (%s)", src, result.err))
+				}
+
+				cur := int(done.Add(1))
+				progress(cur, total)
+			}
+		}()
+	}
+
+	for _, f := range files {
+		jobs <- f
+	}
+	close(jobs)
+	wg.Wait()
+
+	progress(total, total)
+	return stats, nil
+}
+
+func collectImages(root string) ([]string, error) {
+	images := make([]string, 0, 128)
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			return nil
+		}
+
+		ext := strings.ToLower(filepath.Ext(path))
+		if _, ok := supportedExt[ext]; ok {
+			images = append(images, path)
+		}
+		return nil
+	})
+	return images, err
+}
+
+func convertOne(src string, deleteOriginal bool) convertResult {
+	ext := strings.ToLower(filepath.Ext(src))
+	if ext == ".jpg" || ext == ".jpeg" {
+		return convertResult{status: "skip"}
+	}
+
+	img, err := decodeImage(src, ext)
+	if err != nil {
+		return convertResult{status: "err", err: err}
+	}
+
+	dst := strings.TrimSuffix(src, filepath.Ext(src)) + ".jpg"
+	if _, err := os.Stat(dst); err == nil {
+		dst = strings.TrimSuffix(src, filepath.Ext(src)) + "_converted.jpg"
+	}
+
+	out, err := os.Create(dst)
+	if err != nil {
+		return convertResult{status: "err", err: err}
+	}
+
+	if err := jpeg.Encode(out, img, &jpeg.Options{Quality: 95}); err != nil {
+		_ = out.Close()
+		_ = os.Remove(dst)
+		return convertResult{status: "err", err: err}
+	}
+	if err := out.Close(); err != nil {
+		return convertResult{status: "err", err: err}
+	}
+
+	if !deleteOriginal {
+		return convertResult{status: "ok", dst: dst}
+	}
+
+	if err := os.Remove(src); err != nil {
+		return convertResult{status: "ok_delete_failed", dst: dst, err: err}
+	}
+
+	return convertResult{status: "ok_deleted", dst: dst}
+}
+
+func decodeImage(path, ext string) (image.Image, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	switch ext {
+	case ".webp":
+		return webp.Decode(f)
+	case ".avif":
+		return avif.Decode(f)
+	case ".bmp":
+		return bmp.Decode(f)
+	case ".tif", ".tiff":
+		return tiff.Decode(f)
+	default:
+		img, _, err := image.Decode(f)
+		return img, err
+	}
+}
+
+func init() {
+	log.SetFlags(log.LstdFlags | log.Lshortfile)
+}
