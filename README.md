@@ -1,0 +1,102 @@
+﻿# Pic Conv
+
+<p align="center">
+  <img src="assets/icon_square.png" alt="Pic Conv Logo" width="120" />
+</p>
+
+<p align="center">一个专注于“批量图片转 JPG”的轻量桌面工具（Go + Fyne）</p>
+
+## 项目亮点
+
+- 一键批量转换：递归扫描目录及子目录
+- 高质量输出：统一导出 `quality=95` 的 JPG
+- 格式覆盖广：`avif`、`webp`、`png`、`gif`、`bmp`、`tif/tiff`、`jpg/jpeg`
+- 安全防覆盖：若同名 JPG 已存在，自动输出 `*_converted.jpg`
+- 可选清理原图：转换成功后可自动删除原文件（默认开启）
+- 不卡界面：并发转换 + 实时进度/日志更新
+- 桌面体验：暗色模式、窗口状态记忆、系统托盘（Windows）
+
+## 适用场景
+
+- 批量整理下载素材、截图、相册备份
+- 将 `avif/webp/tiff` 等格式统一转为 JPG 便于上传/兼容
+- 给不支持新格式的老系统或软件做格式预处理
+
+## 快速开始
+
+### 1. 环境要求
+
+- Go `1.23+`
+
+### 2. 本地运行
+
+```powershell
+go mod tidy
+go run .
+```
+
+### 3. 使用步骤
+
+1. 启动程序
+2. 点击“选择目录”
+3. 按需勾选“转换成功后删除原图（谨慎）”
+4. 点击“一键转换”
+5. 在“运行状态 / 处理日志”查看进度与结果
+
+## 转换规则
+
+- `jpg/jpeg` 文件会被自动跳过
+- 其他受支持格式会转换为同路径下的 `.jpg`
+- 若目标同名 JPG 已存在：输出 `*_converted.jpg`
+- 解码失败、权限错误等文件会记录失败日志，不影响后续任务
+
+## Windows 发布打包
+
+### 一键 GUI 打包（无控制台窗口）
+
+```powershell
+.\build_windows_gui.ps1
+```
+
+### 打包前置依赖
+
+- `ffprobe`：读取 `01.ico` 尺寸
+- `ffmpeg`：裁切并生成图标资源
+- `windres`：生成 `icon_windows.syso`
+- 根目录存在 `01.ico`
+
+### 手动构建
+
+```powershell
+go build -trimpath -ldflags "-H=windowsgui -s -w" -o pic_conv.exe .
+```
+
+## 项目结构
+
+- `main.go`：GUI 与批量转换核心逻辑
+- `window_state.go` / `window_state_windows.go`：窗口状态保存与恢复
+- `build_windows_gui.ps1`：Windows GUI 打包脚本
+- `assets/`：应用图标资源
+- `需求.md`：原始需求文档
+
+## 常见问题（FAQ）
+
+### 1. 为什么有些文件没有被转换？
+
+- 文件本身已是 `jpg/jpeg`（会按规则跳过）
+- 文件损坏、无权限访问或格式解码失败（会写入日志）
+
+### 2. 删除原图安全吗？
+
+- 仅在转换成功后才会删除原图
+- 仍建议先在样例目录验证，再处理正式数据
+
+### 3. 支持拖拽目录吗？
+
+- 当前版本通过“选择目录”方式指定输入路径
+
+## 注意事项
+
+- 扫描范围为所选目录及其全部子目录
+- 大批量转换前建议先备份重要数据
+- 项目当前未提供自动更新机制，建议用发布包替换升级
