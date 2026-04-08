@@ -53,12 +53,14 @@ var appIcon = &fyne.StaticResource{
 }
 
 type convertStats struct {
-	Total        int
-	Success      int
-	Failed       int
-	Skipped      int
-	Deleted      int
-	DeleteFailed int
+	Total          int
+	Success        int
+	Failed         int
+	Skipped        int
+	Deleted        int
+	DeleteFailed   int
+	CleanupDeleted int
+	CleanupFailed  int
 }
 
 type convertResult struct {
@@ -167,7 +169,7 @@ func main() {
 	_ = statusBind.Set("待开始")
 
 	statsBind := binding.NewString()
-	_ = statsBind.Set("总计 0 | 成功 0 | 跳过 0 | 失败 0 | 删除 0")
+	_ = statsBind.Set("总计 0 | 成功 0 | 跳过 0 | 失败 0 | 删除 0 | 清理 0")
 
 	logBind := binding.NewString()
 	_ = logBind.Set("")
@@ -260,7 +262,7 @@ func main() {
 		deleteOriginalCheck.Disable()
 		_ = statusBind.Set("扫描目录并开始转换...")
 		_ = progressBind.Set(0)
-		_ = statsBind.Set("总计 0 | 成功 0 | 跳过 0 | 失败 0 | 删除 0")
+		_ = statsBind.Set("总计 0 | 成功 0 | 跳过 0 | 失败 0 | 删除 0 | 清理 0")
 		logger.add("开始转换: " + root)
 
 		go func() {
@@ -294,12 +296,12 @@ func main() {
 
 			_ = statusBind.Set("执行完成")
 			_ = statsBind.Set(fmt.Sprintf(
-				"总计 %d | 成功 %d | 跳过 %d | 失败 %d | 删除 %d | 删除失败 %d",
-				stats.Total, stats.Success, stats.Skipped, stats.Failed, stats.Deleted, stats.DeleteFailed,
+				"总计 %d | 成功 %d | 跳过 %d | 失败 %d | 删除 %d | 删除失败 %d | 清理 %d | 清理失败 %d",
+				stats.Total, stats.Success, stats.Skipped, stats.Failed, stats.Deleted, stats.DeleteFailed, stats.CleanupDeleted, stats.CleanupFailed,
 			))
 			logger.add(fmt.Sprintf(
-				"转换完成: 总计 %d, 成功 %d, 跳过 %d, 失败 %d, 删除 %d, 删除失败 %d",
-				stats.Total, stats.Success, stats.Skipped, stats.Failed, stats.Deleted, stats.DeleteFailed,
+				"转换完成: 总计 %d, 成功 %d, 跳过 %d, 失败 %d, 删除 %d, 删除失败 %d, 清理 %d, 清理失败 %d",
+				stats.Total, stats.Success, stats.Skipped, stats.Failed, stats.Deleted, stats.DeleteFailed, stats.CleanupDeleted, stats.CleanupFailed,
 			))
 		}()
 	})
@@ -454,6 +456,15 @@ func convertAll(root string, deleteOriginal bool, logger func(string), progress 
 	wg.Wait()
 
 	progress(total, total)
+
+	logger("开始清理非 JPG 图片")
+	cleanupDeleted, cleanupFailed, err := deleteNonJPGImages(root, logger)
+	stats.CleanupDeleted = cleanupDeleted
+	stats.CleanupFailed = cleanupFailed
+	if err != nil {
+		return stats, err
+	}
+
 	return stats, nil
 }
 
@@ -474,6 +485,48 @@ func collectImages(root string) ([]string, error) {
 		return nil
 	})
 	return images, err
+}
+
+func deleteNonJPGImages(root string, logger func(string)) (int, int, error) {
+	deleted := 0
+	failed := 0
+	candidates := 0
+
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			return nil
+		}
+
+		ext := strings.ToLower(filepath.Ext(path))
+		if ext == ".jpg" || ext == ".jpeg" {
+			return nil
+		}
+		if _, ok := supportedExt[ext]; !ok {
+			return nil
+		}
+		candidates++
+
+		if err := os.Remove(path); err != nil {
+			failed++
+			logger(fmt.Sprintf("删除非 JPG 图片失败: %s (%v)", path, err))
+			return nil
+		}
+
+		deleted++
+		if deleted%25 == 0 {
+			logger(fmt.Sprintf("非 JPG 清理进度: %d", deleted))
+		}
+		return nil
+	})
+
+	if candidates == 0 {
+		logger("未发现需要清理的非 JPG 图片")
+	}
+
+	return deleted, failed, err
 }
 
 func convertOne(src string, deleteOriginal bool) convertResult {

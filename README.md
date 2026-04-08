@@ -35,7 +35,12 @@ go mod tidy
 go run .
 ```
 
-### 3. 使用步骤
+### 3. 打包输出
+
+- Windows 打包脚本会把产物输出到 `dist/PicConv.exe`
+- 构建过程中生成的 `.gocache/`、`.gotmp/`、`.gomodcache/` 都是临时目录，可安全删除
+
+### 4. 使用步骤
 
 1. 启动程序
 2. 点击“选择目录”
@@ -68,7 +73,7 @@ go run .
 ### 手动构建
 
 ```powershell
-go build -trimpath -ldflags "-H=windowsgui -s -w" -o pic_conv.exe .
+go build -trimpath -ldflags "-H=windowsgui -s -w" -o dist/PicConv.exe .
 ```
 
 ## 项目结构
@@ -76,6 +81,7 @@ go build -trimpath -ldflags "-H=windowsgui -s -w" -o pic_conv.exe .
 - `main.go`：GUI 与批量转换核心逻辑
 - `window_state.go` / `window_state_windows.go`：窗口状态保存与恢复
 - `build_windows_gui.ps1`：Windows GUI 打包脚本
+- `dist/`：打包输出目录
 - `assets/`：应用图标资源
 - `需求.md`：原始需求文档
 
