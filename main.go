@@ -21,9 +21,7 @@ import (
 	"fyne.io/fyne/v2/app"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/data/binding"
-	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/driver/desktop"
-	"fyne.io/fyne/v2/storage"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 	"github.com/gen2brain/avif"
@@ -148,22 +146,25 @@ func main() {
 	w.Resize(fyne.NewSize(980, 700))
 	applyWindowState(w, savedWindowState)
 
+	pathBind := binding.NewString()
+	_ = pathBind.Set(workingDir)
+	if savedWindowState.SelectedDir != "" {
+		_ = pathBind.Set(savedWindowState.SelectedDir)
+	}
+
 	if desk, ok := a.(desktop.App); ok {
 		showItem := fyne.NewMenuItem("显示窗口", func() {
 			w.Show()
 			w.RequestFocus()
 		})
 		quitItem := fyne.NewMenuItem("退出", func() {
-			saveWindowState(w)
+			saveWindowState(w, mustGetString(pathBind))
 			a.Quit()
 		})
 		tray := fyne.NewMenu("Pic Conv", showItem, fyne.NewMenuItemSeparator(), quitItem)
 		desk.SetSystemTrayMenu(tray)
 		desk.SetSystemTrayIcon(appIcon)
 	}
-
-	pathBind := binding.NewString()
-	_ = pathBind.Set(workingDir)
 
 	statusBind := binding.NewString()
 	_ = statusBind.Set("待开始")
@@ -217,21 +218,18 @@ func main() {
 	var selectFolderButton *widget.Button
 
 	selectFolderButton = widget.NewButtonWithIcon("选择目录", theme.FolderOpenIcon(), func() {
-		folderDialog := dialog.NewFolderOpen(func(uri fyne.ListableURI, err error) {
+		showFolderPicker(w, mustGetString(pathBind), func(root string, err error) {
 			if err != nil {
 				logger.add("选择目录失败: " + err.Error())
 				return
 			}
-			if uri == nil {
+			if root == "" {
 				logger.add("已取消选择目录。")
 				return
 			}
-			root := uri.Path()
 			_ = pathBind.Set(root)
 			logger.add("已设置目录: " + root)
-		}, w)
-		setFolderDialogLocation(folderDialog, mustGetString(pathBind))
-		folderDialog.Show()
+		})
 	})
 
 	startButton = widget.NewButtonWithIcon("一键转换", theme.ConfirmIcon(), func() {
@@ -333,7 +331,7 @@ func main() {
 	content := container.NewPadded(body)
 	w.SetContent(content)
 	w.SetCloseIntercept(func() {
-		saveWindowState(w)
+		saveWindowState(w, mustGetString(pathBind))
 		a.Quit()
 	})
 	w.ShowAndRun()
@@ -363,18 +361,6 @@ func mustGetString(b binding.String) string {
 		return ""
 	}
 	return strings.TrimSpace(v)
-}
-
-func setFolderDialogLocation(d *dialog.FileDialog, dir string) {
-	if dir == "" {
-		return
-	}
-	uri := storage.NewFileURI(dir)
-	lister, err := storage.ListerForURI(uri)
-	if err != nil {
-		return
-	}
-	d.SetLocation(lister)
 }
 
 func convertAll(root string, deleteOriginal bool, logger func(string), progress func(done, total int)) (convertStats, error) {

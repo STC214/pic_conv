@@ -12,16 +12,20 @@ import (
 const windowStateFileName = ".pic_conv_window_state.json"
 
 type windowState struct {
-	X           int  `json:"x"`
-	Y           int  `json:"y"`
-	Width       int  `json:"width"`
-	Height      int  `json:"height"`
-	HasPosition bool `json:"hasPosition"`
+	X           int    `json:"x"`
+	Y           int    `json:"y"`
+	Width       int    `json:"width"`
+	Height      int    `json:"height"`
+	HasPosition bool   `json:"hasPosition"`
+	SelectedDir string `json:"selectedDir,omitempty"`
 }
 
 func loadWindowState() windowState {
-	path := windowStatePath()
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(windowStatePath())
+	return decodeWindowState(data, err)
+}
+
+func decodeWindowState(data []byte, err error) windowState {
 	if err != nil {
 		return windowState{}
 	}
@@ -37,19 +41,26 @@ func loadWindowState() windowState {
 	return state
 }
 
-func saveWindowState(w fyne.Window) {
+func saveWindowState(w fyne.Window, selectedDir string) {
 	state := captureWindowState(w)
 	if !state.validSize() {
 		return
 	}
+	if selectedDir != "" {
+		state.SelectedDir = selectedDir
+	}
 
+	saveWindowStateToPath(windowStatePath(), state)
+}
+
+func saveWindowStateToPath(path string, state windowState) {
 	data, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
 		log.Printf("序列化窗口状态失败: %v", err)
 		return
 	}
 
-	if err := os.WriteFile(windowStatePath(), data, 0o644); err != nil {
+	if err := os.WriteFile(path, data, 0o644); err != nil {
 		log.Printf("保存窗口状态失败: %v", err)
 	}
 }
@@ -81,9 +92,39 @@ func (s windowState) validSize() bool {
 }
 
 func windowStatePath() string {
-	wd, err := os.Getwd()
+	exeDir, err := exeDirPath()
 	if err != nil {
-		wd = "."
+		log.Printf("获取程序目录失败: %v", err)
+		return windowStatePathIn(".")
 	}
-	return filepath.Join(wd, windowStateFileName)
+	return windowStatePathIn(exeDir)
+}
+
+func windowStatePathIn(dir string) string {
+	if dir == "" {
+		dir = "."
+	}
+	return filepath.Join(dir, windowStateFileName)
+}
+
+func isValidDirectory(path string) bool {
+	if path == "" {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
+}
+
+func exeDirPath() (string, error) {
+	exePath, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+
+	realPath, err := filepath.EvalSymlinks(exePath)
+	if err == nil {
+		exePath = realPath
+	}
+
+	return filepath.Dir(exePath), nil
 }
